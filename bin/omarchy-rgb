@@ -15,10 +15,14 @@
 # Commands:
 #   omarchy-rgb status [--json]   print the current state
 #   omarchy-rgb set <0..100>      set every light to a percentage
-#   omarchy-rgb lcd <0..100>      backlight of the cooler's screen
+#   omarchy-rgb lcd <0..100|on|off|toggle>
+#                                 backlight of the cooler's screen, or its switch
 #   omarchy-rgb on                restore the last non-zero brightness
-#   omarchy-rgb off               turn everything off, remembering the level
-#   omarchy-rgb toggle            off when anything is on, on otherwise
+#   omarchy-rgb off               turn the lights off, remembering the level
+#   omarchy-rgb toggle            lights: off when on, on otherwise
+#
+# The cooler's screen is independent of the lights: its own switch, its own
+# backlight, and switching the lights off leaves the screen as it was.
 #
 # State lives in ${XDG_STATE_HOME:-~/.local/state}/omarchy-rgb/state.json.
 
@@ -62,7 +66,7 @@ STATE_FILE="$STATE_DIR/state.json"
 LIANLI_COLORS="$STATE_DIR/lianli-colors.json"
 GUARD_CACHE="$STATE_DIR/lianli-guard.json"
 
-state_default() { printf '{"on":true,"brightness":100,"generation":0,"fast_percent":-1,"lcd_brightness":100,"lcd_theme":"grid"}'; }
+state_default() { printf '{"on":true,"brightness":100,"generation":0,"fast_percent":-1,"lcd_brightness":100,"lcd_on":true,"lcd_theme":"grid"}'; }
 
 state_read() {
     if [[ -r $STATE_FILE ]]; then cat "$STATE_FILE"; else state_default; fi
@@ -84,6 +88,8 @@ shift_state_field() {
     else
         new=$(printf '%s' "$body" | sed "s/}$/,\"$field\":$value}/")
     fi
+    # Первое действие может быть `lcd`, до любого `set`: состояния ещё нет.
+    mkdir -p "$STATE_DIR"
     printf '%s\n' "$new" >"$STATE_FILE.tmp" && mv "$STATE_FILE.tmp" "$STATE_FILE"
 }
 
@@ -92,17 +98,29 @@ state_mark_fast() { shift_state_field fast_percent "${1:-0}"; }
 
 # state_write <on> <brightness> — печатает номер изменения.
 state_write() {
-    local on=$1 brightness=$2 generation previous_fast previous_lcd
+    local on=$1 brightness=$2 generation previous_fast previous_lcd previous_lcd_on
+    local previous_theme previous_applied
     generation=$(date +%s%N)
     previous_fast=$(state_get fast_percent)
     [[ $previous_fast =~ ^-?[0-9]+$ ]] || previous_fast=-1
-    # Яркость экрана живёт в состоянии отдельно от яркости подсветки: её задаёт
-    # свой ползунок, и перезапись состояния не должна её терять.
+    # Яркость и выключатель экрана живут в состоянии отдельно от яркости
+    # подсветки: у них свой ползунок и свой переключатель, и перезапись
+    # состояния не должна их терять. lcd_brightness — последний ненулевой
+    # уровень, к нему возвращает выключатель.
     previous_lcd=$(state_get lcd_brightness)
     [[ $previous_lcd =~ ^[0-9]+$ ]] || previous_lcd=100
+    previous_lcd_on=$(state_get lcd_on)
+    [[ $previous_lcd_on == false ]] || previous_lcd_on=true
+    # lcd_theme раньше здесь терялась: любое движение ползунка подсветки
+    # сбрасывало выбранный макет на grid, и хук темы потом собирал grid.
+    previous_theme=$(state_get lcd_theme)
+    [[ $previous_theme =~ ^[a-z0-9_-]+$ ]] || previous_theme=grid
+    previous_applied=$(state_get openrgb_applied)
+    [[ $previous_applied =~ ^[0-9]+$ ]] || previous_applied=0
     mkdir -p "$STATE_DIR"
-    printf '{"on":%s,"brightness":%s,"generation":"%s","fast_percent":%s,"lcd_brightness":%s}\n' \
-        "$on" "$brightness" "$generation" "$previous_fast" "$previous_lcd" >"$STATE_FILE.tmp"
+    printf '{"on":%s,"brightness":%s,"generation":"%s","fast_percent":%s,"lcd_brightness":%s,"lcd_on":%s,"lcd_theme":"%s","openrgb_applied":%s}\n' \
+        "$on" "$brightness" "$generation" "$previous_fast" "$previous_lcd" \
+        "$previous_lcd_on" "$previous_theme" "$previous_applied" >"$STATE_FILE.tmp"
     mv "$STATE_FILE.tmp" "$STATE_FILE"
     printf '%s' "$generation"
 }
@@ -613,9 +631,7 @@ wait_limited() {
 }
 
 apply_all() {
-    # lcd_target — яркость экрана, если её нужно изменить этим же вызовом.
-    # Пусто означает "не трогать экран".
-    local on=$1 brightness=$2 generation=${3:-} lcd_target=${4:-}
+    local on=$1 brightness=$2 generation=${3:-}
     local percent=$brightness
     (( percent < 0 )) && percent=0
     # Выключено — значит ноль на всех целях. В состоянии при этом остаётся
@@ -640,7 +656,7 @@ apply_all() {
     last_fast=$(state_get fast_percent)
     if [[ $last_fast != "$fast" || ${OMARCHY_RGB_FORCE:-0} == 1 ]]; then
         local pids=()
-        lianli_apply "$fast" "$lcd_target" & pids+=($!)
+        lianli_apply "$fast" & pids+=($!)
         bezel_apply "$fast" & pids+=($!)
         # Ждём не дольше 150 мс. Демон Lian Li иногда занят заливкой кадров по
         # радио и держит очередь до секунды — интерфейс из-за этого дёргаться не
@@ -704,23 +720,32 @@ PY
 cmd_status() {
     local json=0
     [[ ${1:-} == --json ]] && json=1
-    local on brightness accent lcd theme
+    local on brightness accent lcd lcd_on theme screen
     on=$(state_get on)
     brightness=$(state_get brightness)
     lcd=$(state_get lcd_brightness)
+    lcd_on=$(state_get lcd_on)
     theme=$(state_get lcd_theme)
     [[ -n $theme ]] || theme=grid
     [[ -n $on ]] || on=true
     [[ -n $brightness ]] || brightness=100
     [[ -n $lcd ]] || lcd=100
+    # lcd — последний ненулевой уровень, а lcdOn — включён ли дисплей сейчас.
+    [[ $lcd_on == false ]] || lcd_on=true
+    if [[ $lcd_on == true ]]; then
+        screen="screen $lcd% ($theme)"
+    else
+        screen="screen off (last $lcd%)"
+    fi
     accent=$(accent_hex)
     if (( json )); then
-        printf '{"on":%s,"brightness":%s,"lcd":%s,"lcdTheme":"%s","accent":"%s"}\n' "$on" "$brightness" "$lcd" "$theme" "$accent"
+        printf '{"on":%s,"brightness":%s,"lcd":%s,"lcdOn":%s,"lcdTheme":"%s","accent":"%s"}\n' \
+            "$on" "$brightness" "$lcd" "$lcd_on" "$theme" "$accent"
     else
         if [[ $on == true ]]; then
-            printf 'lights on, %s%%, screen %s%% (%s), accent %s\n' "$brightness" "$lcd" "$theme" "$accent"
+            printf 'lights on, %s%%, %s, accent %s\n' "$brightness" "$screen" "$accent"
         else
-            printf 'lights off (last level %s%%, screen %s%%)\n' "$brightness" "$lcd"
+            printf 'lights off (last level %s%%), %s\n' "$brightness" "$screen"
         fi
     fi
 }
@@ -757,38 +782,69 @@ cmd_set() {
     # его, поэтому при перетаскивании ползунка применяется последнее значение.
     local generation
     generation=$(state_write "$on" "$brightness")
-    # Экран трогаем только при переходе между включено и выключено: у него своя
-    # яркость и свой ползунок, и дёргать его на каждом шаге подсветки не нужно.
-    # Значение передаём в ту же запись, что и подсветку: отдельный вызов экрана
-    # отправляет ВСЮ конфигурацию через SetConfig, и если он успевал прочитать её
-    # до записи выключения, то возвращал прежние цвета — лента и помпа оставались
-    # гореть.
-    local lcd_target=
-    if [[ ${was_on:-true} != "$on" ]]; then
-        lcd_target=$(state_get lcd_brightness)
-        [[ $lcd_target =~ ^[0-9]+$ ]] || lcd_target=100
-        # Сравнение строкой: при set -u арифметика пытается разыменовать слово
-        # "false" как переменную и падает.
-        [[ $on == false ]] && lcd_target=0
-    fi
-    apply_all "$on" "$brightness" "$generation" "$lcd_target"
+    # Экран водянки здесь не трогаем вообще: он независим от подсветки — у него
+    # свой выключатель и своя яркость, поэтому выключение лент не должно гасить
+    # дисплей и наоборот.
+    apply_all "$on" "$brightness" "$generation"
 }
 
-# Яркость экрана водянки: своя величина, отдельная от подсветки. Экран живёт на
-# том же демоне, поэтому пишем по IPC, а значение держим в состоянии — им же
-# пользуется хук темы, чтобы смена темы не сбрасывала яркость.
-cmd_lcd() {
-    local percent=${1:-}
-    [[ $percent =~ ^[0-9]+$ ]] || die "яркость экрана должна быть целым числом 0..100"
-    (( percent >= 0 && percent <= 100 )) || die "яркость экрана должна быть 0..100"
+# lcd_state_on — включён ли дисплей по состоянию (пустое поле — да: состояние
+# без lcd_on осталось от версии, где выключателя не было).
+lcd_state_on() {
+    [[ $(state_get lcd_on) != false ]]
+}
 
+# lcd_restore_level — последний ненулевой уровень подсветки экрана, к которому
+# возвращает выключатель.
+lcd_restore_level() {
+    local value
+    value=$(state_get lcd_brightness)
+    [[ $value =~ ^[0-9]+$ ]] || value=100
+    (( value > 0 )) || value=100
+    printf '%s' "$value"
+}
+
+# Экран водянки: своя яркость и свой выключатель, независимые от подсветки.
+# Уровень и флаг живут в состоянии — им же пользуется хук темы, чтобы смена
+# темы не включала погашенный дисплей обратно.
+cmd_lcd() {
+    local arg=${1:-} target on restore
+    restore=$(lcd_restore_level)
+    case $arg in
+        "")
+            die "укажите яркость экрана 0..100, on, off или toggle" ;;
+        on)
+            on=true; target=$restore ;;
+        off)
+            on=false; target=0 ;;
+        toggle)
+            if lcd_state_on; then on=false; target=0; else on=true; target=$restore; fi ;;
+        *)
+            [[ $arg =~ ^[0-9]+$ ]] \
+                || die "яркость экрана должна быть целым числом 0..100 или on/off/toggle"
+            (( arg >= 0 && arg <= 100 )) || die "яркость экрана должна быть 0..100"
+            if (( arg > 0 )); then on=true; target=$arg; else on=false; target=0; fi ;;
+    esac
+
+    # Повтор того же значения не шлём: каждая запись видна как перерисовка.
     if [[ ${OMARCHY_RGB_FORCE:-0} != 1 ]]; then
-        local was
-        was=$(state_get lcd_brightness)
-        [[ $was == "$percent" ]] && return 0
+        if lcd_state_on; then
+            if [[ $on == true ]]; then
+                local was_level
+                was_level=$(state_get lcd_brightness)
+                [[ $was_level == "$target" ]] && return 0
+            fi
+        elif [[ $on == false ]]; then
+            return 0
+        fi
     fi
 
-    shift_state_field lcd_brightness "$percent"
+    # lcd_brightness — последний ненулевой уровень, его не затираем нулём.
+    if [[ $on == true ]]; then
+        shift_state_field lcd_brightness "$target"
+    fi
+    shift_state_field lcd_on "$([[ $on == true ]] && printf true || printf false)"
+
     # Передаём и текущую подсветку: SetConfig отправляет конфигурацию целиком, и
     # без этого он мог вернуть прежние цвета, если запись подсветки ещё не дошла.
     local level
@@ -797,7 +853,7 @@ cmd_lcd() {
     [[ $(state_get on) == false ]] && level=0
     # В фоне: запись по IPC иногда ждёт подтверждения демона до нескольких
     # секунд, и интерфейс из-за этого дёргаться не должен.
-    lianli_apply "$level" "$percent" >/dev/null 2>&1 &
+    lianli_apply "$level" "$target" >/dev/null 2>&1 &
     return 0
 }
 

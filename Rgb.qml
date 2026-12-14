@@ -24,6 +24,7 @@ Panel {
 
   property bool lightsOn: true
   property int brightness: 100
+  property bool screenOn: true
   property int screenBrightness: 100
   property string lcdTheme: "grid"
   property bool busy: false
@@ -67,6 +68,7 @@ Panel {
           var state = JSON.parse(text)
           root.lightsOn = state.on === true
           root.brightness = Number(state.brightness)
+          root.screenOn = state.lcdOn === undefined ? true : state.lcdOn === true
           root.screenBrightness = state.lcd === undefined ? 100 : Number(state.lcd)
           root.lcdTheme = state.lcdTheme === undefined ? "grid" : String(state.lcdTheme)
           root.errorText = ""
@@ -121,20 +123,29 @@ Panel {
     run([root.cli, "set", String(percent)])
   }
 
-  // The cooler's screen has its own backlight and its own slider: it is a
-  // different device from the lights, and dimming the strips should not dim it.
+  // The cooler's screen has its own backlight, its own switch and its own
+  // slider: it is a different device from the lights, and dimming the strips
+  // should not dim it (nor switch it off, which is what hides its flicker).
   Timer {
     id: liveScreenApply
     interval: 250
     repeat: false
     onTriggered: if (screenSlider.dragging)
-      run([root.cli, "lcd", String(root.screenBrightness)])
+      root.pushScreen(screenSlider.value)
   }
 
-  function pushScreen(percent, live) {
+  function pushScreen(percent) {
     percent = Math.max(0, Math.min(100, Math.round(percent)))
-    if (!live) screenBrightness = percent
+    // The CLI keeps the last non-zero level as the restore point, so zero means
+    // "off" and must not overwrite the level the switch will return to.
+    if (percent > 0) screenBrightness = percent
+    screenOn = percent > 0
     run([root.cli, "lcd", String(percent)])
+  }
+
+  function toggleScreen() {
+    screenOn = !screenOn
+    run([root.cli, "lcd", screenOn ? "on" : "off"], function() { refresh() })
   }
 
   // Layouts for the cooler's screen: these are the ids build by bin/lcd_themes.py,
@@ -318,11 +329,18 @@ Panel {
           Item { Layout.fillWidth: true }
 
           Text {
-            text: root.screenBrightness + "%"
-            color: root.dimText
+            text: root.screenOn ? root.screenBrightness + "%" : "off"
+            color: root.screenOn ? root.dimText : root.accent
             font.family: Style.font.family
             font.pixelSize: Style.font.bodySmall
             textFormat: Text.PlainText
+          }
+
+          ToggleSwitch {
+            checked: root.screenOn
+            busy: root.busy
+            foreground: root.textColor
+            onToggled: root.toggleScreen()
           }
         }
 
@@ -354,16 +372,19 @@ Panel {
           maximum: 100
           step: 1
           integer: true
-          value: root.screenBrightness
+          value: root.screenOn ? root.screenBrightness : 0
+          opacity: root.screenOn ? 1.0 : 0.45
 
           onMoved: function(value) {
-            root.screenBrightness = Math.round(value)
+            if (value > 0) root.screenBrightness = Math.round(value)
+            root.screenOn = value > 0
             liveScreenApply.restart()
           }
           onReleased: function(value) {
             liveScreenApply.stop()
-            root.pushScreen(value, false)
+            root.pushScreen(value)
           }
+          onRightClicked: root.toggleScreen()
         }
 
         Text {
@@ -379,7 +400,7 @@ Panel {
 
         Text {
           width: parent.width
-          text: "Lights, pump, strips and the case panel. The cooler's screen has its own backlight above. RAM is left alone."
+          text: "Lights, pump, strips and the case panel. The cooler's screen has its own switch and backlight above, so it can be darkened without touching the rest. RAM is left alone."
           color: root.dimText
           wrapMode: Text.WordWrap
           font.family: Style.font.family

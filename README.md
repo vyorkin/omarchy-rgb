@@ -1,8 +1,9 @@
 # RGB Control for the Omarchy bar
 
-One slider for the brightness of every light on the machine, and one switch that
-turns all of them off. The bar shows a small ring whose filled centre grows with
-the level; when everything is dark, the ring is left hollow.
+One slider for the brightness of every light on the machine, one switch that
+turns all of them off, and a separate switch and slider for the cooler's screen.
+The bar shows a small ring whose filled centre grows with the level; when
+everything is dark, the ring is left hollow.
 
 ![bar widget](preview.png)
 
@@ -27,9 +28,12 @@ never sends anything to them.
 | Input | Result |
 |---|---|
 | Left click on the bar glyph | open the popup |
-| Middle click | switch every light off, or back to the last level |
-| Drag the slider | the level applies on release, one command per drag |
-| Right click the slider | toggle all lights |
+| Middle click | switch every light off, or back to the last level; the screen is left alone |
+| Drag the lighting slider | the level applies on release, one command per drag |
+| Right click the lighting slider | toggle all lights |
+| Screen switch | turn the cooler's 480x480 display off or back on at its last level |
+| Drag the screen slider | set the screen's own backlight; zero turns it off |
+| Right click the screen slider | toggle the screen |
 | Arrow keys, Escape | nudge by 5, close |
 
 ## Requirements
@@ -67,17 +71,21 @@ The widget is a thin QML front end for `bin/omarchy-rgb`, which is usable on its
 own:
 
 ```bash
-bin/omarchy-rgb status          # lights on, 60%, accent #50dcc8
-bin/omarchy-rgb status --json   # {"on":true,"brightness":60,"accent":"#50dcc8"}
+bin/omarchy-rgb status          # lights on, 60%, screen off (last 100%), accent #50dcc8
+bin/omarchy-rgb status --json   # {"on":true,"brightness":60,"lcd":100,"lcdOn":false,...,"accent":"#50dcc8"}
 bin/omarchy-rgb set 60
 bin/omarchy-rgb on
 bin/omarchy-rgb off
 bin/omarchy-rgb toggle
+bin/omarchy-rgb lcd 40          # cooler screen backlight
+bin/omarchy-rgb lcd off         # and its own switch; `on`, `toggle` or 0..100
 bin/omarchy-rgb accent          # the accent colour of the current Omarchy theme
 ```
 
 State lives in `${XDG_STATE_HOME:-~/.local/state}/omarchy-rgb/state.json`, so
-`on` can restore the level you were at before switching everything off.
+`on` can restore the level you were at before switching the lights off. The
+screen has its own `lcd_on` flag and keeps `lcd_brightness` as the level its
+switch returns to; the lighting switch never touches either.
 
 ## Latency
 
@@ -234,7 +242,12 @@ path - doing it the other way round cost this project several hours.
 The popup has one slider for the lighting and one for the cooler's 480x480 screen,
 because they are different devices and dimming the strips should not dim the screen.
 The screen's value lives in `lcd_brightness` beside the level, and the theme hook
-reads it, so a theme switch no longer resets it.
+reads it, so a theme switch no longer resets it. The screen also has its own
+switch: `lcd_on` is what it is set to, while `lcd_brightness` stays at the last
+non-zero level and is what `off`/`on` return to. Turning the lights off does not
+touch the screen, and a screen switched off stays off through a theme switch —
+which is the point when its backlight flickers and the only cure is a screen you
+cannot see.
 
 The screen's brightness needs **both** calls, and that is not belt and braces:
 `SetLcdBrightness` changes the screen (the daemon answers `applied: true`) but leaves

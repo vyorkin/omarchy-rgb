@@ -218,14 +218,27 @@ fi
 # меняется сразу, а не после пятнадцатисекундной инициализации демона.
 apply_lianli_live() {
     local level=${1:-100}
-    python3 - "$LIANLI_CFG" "$level" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/lianli-daemon.sock" <<'PY'
+    python3 - "$LIANLI_CFG" "$level" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/lianli-daemon.sock" "$RGB_STATE" <<'PY'
 import json
 import os
 import socket
 import sys
 
-config_path, level_raw, socket_path = sys.argv[1], sys.argv[2], sys.argv[3]
+config_path, level_raw, socket_path, state_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 level = max(0, min(100, int(level_raw)))
+
+# Яркость экрана — не яркость подсветки: у неё свой ползунок и свой
+# выключатель в состоянии плагина. Тем же значением, что лёг в файл конфигурации,
+# красим и живой дисплей, иначе смена темы зажигала бы погашенный экран.
+lcd_level = level
+try:
+    with open(state_path, encoding="utf-8") as handle:
+        saved = json.load(handle)
+    lcd_level = max(0, min(100, int(saved.get("lcd_brightness", level))))
+    if saved.get("lcd_on", True) is False:
+        lcd_level = 0
+except (OSError, ValueError, TypeError):
+    lcd_level = level
 
 
 def call(request):
@@ -308,7 +321,7 @@ for entry in read["data"]["rgb"]["devices"]:
                 "guard": guard,
                 "request": {
                     "method": "SetLcdBrightness",
-                    "params": {"device_id": device, "brightness": level},
+                    "params": {"device_id": device, "brightness": lcd_level},
                 },
             },
         })
@@ -479,7 +492,11 @@ level = max(0, min(100, int(level_raw)))
 lcd_level = level
 try:
     with open(state_path, encoding="utf-8") as handle:
-        lcd_level = max(0, min(100, int(json.load(handle).get("lcd_brightness", level))))
+        saved = json.load(handle)
+    lcd_level = max(0, min(100, int(saved.get("lcd_brightness", level))))
+    # Погашенный дисплей остаётся погашенным и после смены темы.
+    if saved.get("lcd_on", True) is False:
+        lcd_level = 0
 except (OSError, ValueError, TypeError):
     lcd_level = level
 scale = level / 100.0
